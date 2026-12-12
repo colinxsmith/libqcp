@@ -40,6 +40,33 @@ int qcp_solve_maximize(size_t n, size_t m,
                        double *solution,
                        double *objective);
 
+/*
+ * Maximize net return after proportional and power market-impact costs:
+ *   alpha^T w - sum_i [linear_cost_rate * |w_i-current_weights_i|
+ *                      + impact_coefficient * |w_i-current_weights_i|^impact_power].
+ * impact_power must be greater than 1. Costs and alpha use the same return horizon.
+ * The power cost is modeled by a conservative 20-segment piecewise-linear
+ * approximation over per-asset turnover in [0, 1].
+ * net_objective, gross_objective, and transaction_cost may be NULL.
+ */
+int qcp_solve_maximize_with_costs(size_t n, size_t m,
+                                  const double *alpha,
+                                  const double *A,
+                                  const double *lower,
+                                  const double *upper,
+                                  const double *Q_packed,
+                                  double volume,
+                                  double tracking_error,
+                                  const double *center,
+                                  const double *current_weights,
+                                  double linear_cost_rate,
+                                  double impact_coefficient,
+                                  double impact_power,
+                                  double *solution,
+                                  double *net_objective,
+                                  double *gross_objective,
+                                  double *transaction_cost);
+
 #ifdef __cplusplus
 }
 #endif

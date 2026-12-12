@@ -7,20 +7,29 @@
 #include <stdexcept>
 #include <vector>
 
-extern "C" int qcp_solve_maximize(size_t n, size_t m,
-                                  const double *alpha,
-                                  const double *A,
-                                  const double *lower,
-                                  const double *upper,
-                                  const double *Q_packed,
-                                  double volume,
-                                  double tracking_error,
-                                  const double *center,
-                                  double *solution,
-                                  double *objective) {
+static int solve_maximize_impl(size_t n, size_t m,
+                               const double *alpha,
+                               const double *A,
+                               const double *lower,
+                               const double *upper,
+                               const double *Q_packed,
+                               double volume,
+                               double tracking_error,
+                               const double *center,
+                               const double *current_weights,
+                               double linear_cost_rate,
+                               double impact_coefficient,
+                               double impact_power,
+                               double *solution,
+                               double *objective,
+                               double *gross_objective,
+                               double *transaction_cost) {
     const double nan = std::numeric_limits<double>::quiet_NaN();
+    constexpr size_t impact_segments = 20;
     if (solution && n > 0) std::fill(solution, solution + n, nan);
     if (objective) *objective = nan;
+    if (gross_objective) *gross_objective = nan;
+    if (transaction_cost) *transaction_cost = nan;
 
     if (n == 0 || !alpha || !Q_packed || !center || !solution ||
         (m > 0 && (!A || !lower || !upper)) ||
@@ -29,18 +38,31 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
         m > std::numeric_limits<size_t>::max() / 2 ||
         (m > 0 && n > std::numeric_limits<size_t>::max() / m) ||
         n == std::numeric_limits<size_t>::max() ||
-        n > std::numeric_limits<size_t>::max() / (n + 1)) {
+        n > std::numeric_limits<size_t>::max() / (n + 1) ||
+        (current_weights &&
+         (n > std::numeric_limits<size_t>::max() / 3 ||
+          !std::isfinite(linear_cost_rate) || linear_cost_rate < 0.0 ||
+          !std::isfinite(impact_coefficient) || impact_coefficient < 0.0 ||
+          !std::isfinite(impact_power) || impact_power <= 1.0))) {
         return QCP_STATUS_INVALID_ARGUMENT;
     }
 
     try {
+        const bool include_costs = current_weights != nullptr;
+        const size_t model_n = include_costs ? 3 * n : n;
         QCPProblem prob;
-        prob.n = n;
-        prob.q.resize(n);
+        prob.n = model_n;
+        prob.q.assign(model_n, 0.0);
         for (size_t i = 0; i < n; ++i) {
             if (!std::isfinite(alpha[i]) || !std::isfinite(center[i]))
                 return QCP_STATUS_INVALID_ARGUMENT;
+            if (include_costs && !std::isfinite(current_weights[i]))
+                return QCP_STATUS_INVALID_ARGUMENT;
             prob.q[i] = -alpha[i];
+            if (include_costs) {
+                prob.q[n + i] = linear_cost_rate;
+                prob.q[2 * n + i] = impact_coefficient;
+            }
         }
 
         const size_t packed_size = n * (n + 1) / 2;
@@ -92,6 +114,13 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
             if (std::isfinite(lower[row])) ++linear_rows;
             if (std::isfinite(upper[row])) ++linear_rows;
         }
+        if (include_costs) {
+            constexpr size_t cost_rows_per_asset = impact_segments + 4;
+            if (n > (std::numeric_limits<size_t>::max() - linear_rows) /
+                        cost_rows_per_asset)
+                return QCP_STATUS_INVALID_ARGUMENT;
+            linear_rows += cost_rows_per_asset * n;
+        }
 
         if (linear_rows > 0) {
             prob.cones.push_back({ConeType::Nonneg, 0, linear_rows, 0.5});
@@ -99,15 +128,57 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
                 if (!std::isfinite(lower[row]) && !std::isfinite(upper[row]))
                     continue;
                 if (std::isfinite(upper[row])) {
-                    prob.A.emplace_back(A + row * n, A + (row + 1) * n);
+                    std::vector<double> constraint(model_n, 0.0);
+                    std::copy(A + row * n, A + (row + 1) * n, constraint.begin());
+                    prob.A.push_back(std::move(constraint));
                     prob.b.push_back(upper[row]);
                 }
                 if (std::isfinite(lower[row])) {
-                    std::vector<double> negated_row(n);
+                    std::vector<double> negated_row(model_n, 0.0);
                     for (size_t col = 0; col < n; ++col)
                         negated_row[col] = -A[row * n + col];
                     prob.A.push_back(std::move(negated_row));
                     prob.b.push_back(-lower[row]);
+                }
+            }
+            if (include_costs) {
+                for (size_t i = 0; i < n; ++i) {
+                    std::vector<double> buy_constraint(model_n, 0.0);
+                    buy_constraint[i] = 1.0;
+                    buy_constraint[n + i] = -1.0;
+                    prob.A.push_back(std::move(buy_constraint));
+                    prob.b.push_back(current_weights[i]);
+
+                    std::vector<double> sell_constraint(model_n, 0.0);
+                    sell_constraint[i] = -1.0;
+                    sell_constraint[n + i] = -1.0;
+                    prob.A.push_back(std::move(sell_constraint));
+                    prob.b.push_back(-current_weights[i]);
+
+                    std::vector<double> nonnegative_turnover(model_n, 0.0);
+                    nonnegative_turnover[n + i] = -1.0;
+                    prob.A.push_back(std::move(nonnegative_turnover));
+                    prob.b.push_back(0.0);
+
+                    std::vector<double> bounded_turnover(model_n, 0.0);
+                    bounded_turnover[n + i] = 1.0;
+                    prob.A.push_back(std::move(bounded_turnover));
+                    prob.b.push_back(1.0);
+
+                    for (size_t segment = 0; segment < impact_segments; ++segment) {
+                        const double x0 = static_cast<double>(segment) / impact_segments;
+                        const double x1 = static_cast<double>(segment + 1) / impact_segments;
+                        const double y0 = std::pow(x0, impact_power);
+                        const double y1 = std::pow(x1, impact_power);
+                        const double slope = (y1 - y0) / (x1 - x0);
+                        const double intercept = y0 - slope * x0;
+
+                        std::vector<double> impact_epigraph(model_n, 0.0);
+                        impact_epigraph[n + i] = slope;
+                        impact_epigraph[2 * n + i] = -1.0;
+                        prob.A.push_back(std::move(impact_epigraph));
+                        prob.b.push_back(-intercept);
+                    }
                 }
             }
         }
@@ -117,11 +188,11 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
         for (size_t which = 0; which < 2; ++which) {
             const size_t offset = prob.b.size();
             prob.cones.push_back({ConeType::SOC, offset, soc_dim, 0.5});
-            std::vector<double> radius_row(n, 0.0);
+            std::vector<double> radius_row(model_n, 0.0);
             prob.A.push_back(std::move(radius_row));
             prob.b.push_back(radii[which]);
             for (size_t k = 0; k < n; ++k) {
-                std::vector<double> row(n, 0.0);
+                std::vector<double> row(model_n, 0.0);
                 double center_component = 0.0;
                 for (size_t col = k; col < n; ++col) {
                     const double coefficient = packed_at(col, k);
@@ -140,17 +211,68 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
             return res.status == "Infeasible" ? QCP_STATUS_INFEASIBLE : QCP_STATUS_SOLVER_FAILURE;
         }
         double result_objective = 0.0;
+        double result_gross_objective = 0.0;
+        double result_transaction_cost = 0.0;
         for (size_t i = 0; i < n; ++i) {
             if (!std::isfinite(res.x[i]))
                 return QCP_STATUS_SOLVER_FAILURE;
-            result_objective += alpha[i] * res.x[i];
+            result_gross_objective += alpha[i] * res.x[i];
+            if (include_costs) {
+                const double turnover = std::abs(res.x[i] - current_weights[i]);
+                result_transaction_cost += linear_cost_rate * turnover +
+                    impact_coefficient * std::pow(turnover, impact_power);
+            }
         }
+        result_objective = result_gross_objective - result_transaction_cost;
         if (!std::isfinite(result_objective))
             return QCP_STATUS_SOLVER_FAILURE;
-        std::copy(res.x.begin(), res.x.end(), solution);
+        std::copy_n(res.x.begin(), n, solution);
         if (objective) *objective = result_objective;
+        if (gross_objective) *gross_objective = result_gross_objective;
+        if (transaction_cost) *transaction_cost = result_transaction_cost;
         return QCP_STATUS_OPTIMAL;
     } catch (const std::exception&) {
         return QCP_STATUS_SOLVER_FAILURE;
     }
+}
+
+extern "C" int qcp_solve_maximize(size_t n, size_t m,
+                                  const double *alpha,
+                                  const double *A,
+                                  const double *lower,
+                                  const double *upper,
+                                  const double *Q_packed,
+                                  double volume,
+                                  double tracking_error,
+                                  const double *center,
+                                  double *solution,
+                                  double *objective) {
+    return solve_maximize_impl(n, m, alpha, A, lower, upper, Q_packed,
+                               volume, tracking_error, center, nullptr,
+                               0.0, 0.0, 2.0, solution, objective,
+                               nullptr, nullptr);
+}
+
+extern "C" int qcp_solve_maximize_with_costs(size_t n, size_t m,
+                                             const double *alpha,
+                                             const double *A,
+                                             const double *lower,
+                                             const double *upper,
+                                             const double *Q_packed,
+                                             double volume,
+                                             double tracking_error,
+                                             const double *center,
+                                             const double *current_weights,
+                                             double linear_cost_rate,
+                                             double impact_coefficient,
+                                             double impact_power,
+                                             double *solution,
+                                             double *net_objective,
+                                             double *gross_objective,
+                                             double *transaction_cost) {
+    return solve_maximize_impl(n, m, alpha, A, lower, upper, Q_packed,
+                               volume, tracking_error, center, current_weights,
+                               linear_cost_rate, impact_coefficient, impact_power,
+                               solution, net_objective, gross_objective,
+                               transaction_cost);
 }
