@@ -1,0 +1,20 @@
+{
+  "n": 600,
+  "alpha": {
+    "fill": 0.0,
+    "overrides": {
+      "0": 1.0
+    }
+  },
+  "A": [],
+  "lower": [],
+  "upper": [],
+  "Q_packed": {
+    "kind": "identity"
+  },
+  "volume": 1.0,
+  "tracking_error": 4.0,
+  "center": {
+    "fill": 0.0
+  }
+}

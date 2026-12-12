@@ -1,3 +1,5 @@
+#include "QCPsolver_internal.h"
+
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -11,28 +13,6 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-
-enum class ConeType { Zero, Nonneg, SOC, Exp, Power3D };
-
-struct ConeBlock {
-    ConeType type;
-    size_t offset;   // start row in s / z
-    size_t dim;      // total rows in cone (d+1 for SOC, 3 for Exp/Power3D)
-    double alpha = 0.5; // exponent for Power3D
-};
-
-struct QCPProblem {
-    size_t n = 0;
-    std::vector<std::vector<double>> P; // n x n symmetric PSD (optional, default 0)
-    std::vector<double> q;              // length n (alias: c)
-    std::vector<std::vector<double>> A; // m x n
-    std::vector<double> b;              // length m
-    std::vector<ConeBlock> cones;
-    double tol = 1e-8;
-    int max_iter = 400;
-    double sparsity = 0.0;
-    size_t sparsity_vars = 0;
-};
 
 // --- Dense linear algebra helpers (self-contained, zero external deps) ---
 static std::vector<double> solve_linear_system(std::vector<std::vector<double>> M,
@@ -211,7 +191,7 @@ struct SolverState {
     double tau = 1.0, kappa = 1.0;
 };
 
-static void save_state(const std::string& path, const SolverState& st) {
+[[maybe_unused]] static void save_state(const std::string& path, const SolverState& st) {
     std::ofstream out(path);
     out << std::setprecision(17) << st.tau << " " << st.kappa << "\n";
     out << st.x.size() << " " << st.s.size() << "\n";
@@ -302,16 +282,7 @@ static void apply_smoothing_warm_start(const QCPProblem& prob, const SolverState
 }
 
 
-struct QCPResult {
-    std::string status;
-    int iterations = 0;
-    double objective = 0.0;
-    std::vector<double> x;
-    std::vector<double> z;
-    std::vector<double> s;
-};
-
-static QCPResult solve_qcp(QCPProblem prob, const std::string& warm_path = "") {
+QCPResult solve_qcp(QCPProblem prob, const std::string& warm_path) {
     const size_t n = prob.n;
     const size_t m = prob.b.size();
     // Cone-preserving Modified Ruiz Equilibration (OSQP / Clarabel)
@@ -470,7 +441,9 @@ static QCPResult solve_qcp(QCPProblem prob, const std::string& warm_path = "") {
                 nz_cols.clear();
                 for (size_t j = k + 1; j < N; ++j)
                     if (std::abs(row_k[j]) > 1e-18) nz_cols.push_back(j);
+#ifdef _OPENMP
                 #pragma omp parallel for schedule(static, 32) if(N - k > 256)
+#endif
                 for (size_t i = k + 1; i < N; ++i) {
                     double* const row_i = LU.data() + i * N;
                     const double f = row_i[k] * inv;
@@ -780,7 +753,7 @@ static std::vector<std::string> parse_tokens(const std::string& line) {
     return v;
 }
 
-static QCPProblem load_qcp_file(const std::string& path) {
+[[maybe_unused]] static QCPProblem load_qcp_file(const std::string& path) {
     std::ifstream in(path);
     if (!in) throw std::runtime_error("Cannot open problem file: " + path);
     std::unordered_map<std::string, std::string> kv;
@@ -866,7 +839,7 @@ return prob;
 }
 
 // --- Section 8: Reduced Two-Block Adjoint VJP (Proposition 1, Eq. 12-15) ---
-static void compute_vjp(const QCPProblem& prob, const QCPResult& res, const std::vector<double>& gx) {
+[[maybe_unused]] static void compute_vjp(const QCPProblem& prob, const QCPResult& res, const std::vector<double>& gx) {
     const size_t n = prob.n, m = prob.b.size(), N = n + m;
     // Build projection Jacobian D_pi = D Pi_{K*}(z* - s*)
     std::vector<std::vector<double>> Dpi(m, std::vector<double>(m, 0.0));
@@ -936,7 +909,7 @@ static void compute_vjp(const QCPProblem& prob, const QCPResult& res, const std:
 }
 
 // --- Iteratively Reweighted L1 (IRL1) Sparsity Wrapper (Candes, Wakin & Boyd 2008) ---
-static QCPResult solve_qcp_sparse(const QCPProblem& base_prob, const std::string& warm_path) {
+[[maybe_unused]] static QCPResult solve_qcp_sparse(const QCPProblem& base_prob, const std::string& warm_path) {
     if (base_prob.sparsity <= 0.0) return solve_qcp(base_prob, warm_path);
     const size_t k_vars = (base_prob.sparsity_vars > 0 && base_prob.sparsity_vars <= base_prob.n)
                               ? base_prob.sparsity_vars : base_prob.n;
@@ -989,47 +962,4 @@ static QCPResult solve_qcp_sparse(const QCPProblem& base_prob, const std::string
     for (size_t i = 0; i < k_vars; ++i)
         if (std::abs(best_res.x[i]) < 1e-5) best_res.x[i] = 0.0;
     return best_res;
-}
-
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::cerr << "Usage: " << *argv << " <problem.txt> [--sparsity lambda] [--sparsity-vars k] [--warm-start state.txt] [--save-state state.txt] [--vjp gx.txt]\n";
-        return 1;
-    }
-    try {
-        std::string prob_path = *(argv + 1), warm_path, save_path, vjp_path;
-        double cli_sparsity = -1.0;
-        size_t cli_sp_vars = 0;
-        for (int i = 2; i < argc; ++i) {
-            std::string flag = *(argv + i);
-            if (flag == "--warm-start" && i + 1 < argc) warm_path = *(argv + (++i));
-            else if (flag == "--save-state" && i + 1 < argc) save_path = *(argv + (++i));
-            else if (flag == "--vjp" && i + 1 < argc) vjp_path = *(argv + (++i));
-            else if (flag == "--sparsity" && i + 1 < argc) cli_sparsity = std::stod(*(argv + (++i)));
-            else if (flag == "--sparsity-vars" && i + 1 < argc) cli_sp_vars = static_cast<size_t>(std::stoul(*(argv + (++i))));
-        }
-        QCPProblem prob = load_qcp_file(prob_path);
-        if (cli_sparsity >= 0.0) prob.sparsity = cli_sparsity;
-        if (cli_sp_vars > 0) prob.sparsity_vars = cli_sp_vars;
-        QCPResult res = solve_qcp_sparse(prob, warm_path);
-        std::cout << std::setprecision(10);
-        std::cout << "Status = " << res.status << " (iterations = " << res.iterations << ")\n";
-        if (res.status == "Optimal" || res.status == "AlmostSolved") {
-            std::cout << "Minimum objective = " << res.objective << "\n";
-            for (size_t i = 0; i < res.x.size(); ++i)
-                std::cout << "x" << (i + 1) << " = " << res.x[i] << "\n";
-            if (!save_path.empty())
-                save_state(save_path, {res.x, res.s, res.z, 1.0, 1e-8});
-            if (!vjp_path.empty()) {
-                std::ifstream gin(vjp_path);
-                std::vector<double> gx; double val;
-                while (gin >> val) gx.push_back(val);
-                compute_vjp(prob, res, gx);
-            }
-        }
-        return (res.status == "Optimal" || res.status == "AlmostSolved") ? 0 : 2;
-    } catch (const std::exception& e) {
-        std::cerr << "Error: " << e.what() << "\n";
-        return 1;
-    }
 }

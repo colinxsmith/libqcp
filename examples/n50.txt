@@ -1,0 +1,15 @@
+# Line-oriented QCP test problem; vector and matrix indices are zero-based.
+n 50
+m 1
+volume 1.0
+tracking_error 4.0
+alpha_fill 0.0
+alpha_set 0 1.0
+center_fill 0.0
+q_identity
+a_fill 0.0
+a_set 0 0 1.0
+lower_fill -inf
+lower_set 0 0.0
+upper_fill inf
+upper_set 0 0.5

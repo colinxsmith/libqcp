@@ -1,0 +1,63 @@
+%module qcp
+
+%{
+#include "QCPsolver.h"
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+%}
+
+%include <exception.i>
+%exception {
+    try {
+        $action
+    } catch (const std::exception& e) {
+        SWIG_exception(SWIG_RuntimeError, e.what());
+    }
+}
+
+%include "std_vector.i"
+%include "std_pair.i"
+%include "QCPsolver.h"
+
+%template(DoubleVector) std::vector<double>;
+%template(SolutionObjective) std::pair<std::vector<double>, double>;
+
+%inline %{
+std::pair<std::vector<double>, double> solve_maximize(
+    const std::vector<double>& alpha,
+    const std::vector<double>& A,
+    const std::vector<double>& lower,
+    const std::vector<double>& upper,
+    const std::vector<double>& Q_packed,
+    double volume,
+    double tracking_error,
+    const std::vector<double>& center) {
+    const size_t n = alpha.size();
+    const size_t m = lower.size();
+    if (n == 0 || center.size() != n || upper.size() != m ||
+        n == std::numeric_limits<size_t>::max() ||
+        n > std::numeric_limits<size_t>::max() / (n + 1) ||
+        (m > 0 && n > std::numeric_limits<size_t>::max() / m) ||
+        A.size() != m * n ||
+        Q_packed.size() != n * (n + 1) / 2) {
+        throw std::invalid_argument("Input dimensions do not match.");
+    }
+
+    std::vector<double> solution(n);
+    double objective = 0.0;
+    const int status = qcp_solve_maximize(
+        n, m, alpha.data(), A.empty() ? nullptr : A.data(),
+        lower.empty() ? nullptr : lower.data(),
+        upper.empty() ? nullptr : upper.data(),
+        Q_packed.data(), volume, tracking_error, center.data(),
+        solution.data(), &objective);
+    if (status != QCP_STATUS_OPTIMAL) {
+        throw std::runtime_error(
+            "qcp_solve_maximize failed with status " + std::to_string(status));
+    }
+    return std::make_pair(std::move(solution), objective);
+}
+%}
