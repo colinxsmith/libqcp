@@ -43,31 +43,34 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
             prob.q[i] = -alpha[i];
         }
 
-        std::vector<std::vector<double>> q_matrix(n, std::vector<double>(n, 0.0));
-        size_t packed_index = 0;
+        const size_t packed_size = n * (n + 1) / 2;
+        std::vector<double> lower_cholesky(Q_packed, Q_packed + packed_size);
+        std::vector<size_t> column_offsets(n);
+        size_t packed_offset = 0;
         for (size_t col = 0; col < n; ++col) {
-            for (size_t row = col; row < n; ++row) {
-                const double value = Q_packed[packed_index++];
-                if (!std::isfinite(value)) return QCP_STATUS_INVALID_ARGUMENT;
-                q_matrix[row][col] = value;
-                q_matrix[col][row] = value;
-            }
+            column_offsets[col] = packed_offset;
+            packed_offset += n - col;
         }
+        auto packed_at = [&](size_t row, size_t col) -> double& {
+            return lower_cholesky[column_offsets[col] + row - col];
+        };
 
-        // Q = L L^T, so ||L^T w||^2 = w^T Q w.
-        std::vector<std::vector<double>> lower_cholesky(n, std::vector<double>(n, 0.0));
+        for (double value : lower_cholesky)
+            if (!std::isfinite(value)) return QCP_STATUS_INVALID_ARGUMENT;
+
+        // Factor packed Q in place. Q = L L^T, so ||L^T w||^2 = w^T Q w.
         for (size_t row = 0; row < n; ++row) {
             for (size_t col = 0; col <= row; ++col) {
-                double value = q_matrix[row][col];
+                double value = packed_at(row, col);
                 for (size_t k = 0; k < col; ++k)
-                    value -= lower_cholesky[row][k] * lower_cholesky[col][k];
+                    value -= packed_at(row, k) * packed_at(col, k);
                 if (row == col) {
                     if (!(value > 0.0) || !std::isfinite(value))
                         return QCP_STATUS_INVALID_ARGUMENT;
-                    lower_cholesky[row][col] = std::sqrt(value);
+                    packed_at(row, col) = std::sqrt(value);
                 } else {
-                    lower_cholesky[row][col] = value / lower_cholesky[col][col];
-                    if (!std::isfinite(lower_cholesky[row][col]))
+                    packed_at(row, col) = value / packed_at(col, col);
+                    if (!std::isfinite(packed_at(row, col)))
                         return QCP_STATUS_INVALID_ARGUMENT;
                 }
             }
@@ -121,7 +124,7 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
                 std::vector<double> row(n, 0.0);
                 double center_component = 0.0;
                 for (size_t col = k; col < n; ++col) {
-                    const double coefficient = lower_cholesky[col][k];
+                    const double coefficient = packed_at(col, k);
                     row[col] = -coefficient;
                     center_component += coefficient * center[col];
                 }
