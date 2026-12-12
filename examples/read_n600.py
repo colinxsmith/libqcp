@@ -5,6 +5,9 @@ import argparse
 import json
 import math
 from pathlib import Path
+import sys
+
+sys.path.append("/home/colin/libqcp")
 
 import qcp
 

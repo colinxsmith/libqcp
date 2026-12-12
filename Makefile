@@ -1,11 +1,11 @@
 CXX ?= c++
-CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra
+CXXFLAGS ?= -O3 -std=c++17 -Wall -Wextra
 
 TARGET := libqcp.so
 SOURCE := QCPsolver.cpp QCPsolver_api.cpp
 HEADER := QCPsolver.h
 INTERNAL_HEADER := QCPsolver_internal.h
-SWIG ?= swig
+SWIG ?= ~/SWIcvs/SWIG/swig
 PYTHON ?= python3
 PYTHON_MODULE = _qcp$(shell $(PYTHON) -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
 PYTHON_INCLUDES = $(shell $(PYTHON) -c 'import sysconfig; print("-I%s -I%s" % (sysconfig.get_path("include"), sysconfig.get_path("platinclude")))')
@@ -15,7 +15,7 @@ PYTHON_INCLUDES = $(shell $(PYTHON) -c 'import sysconfig; print("-I%s -I%s" % (s
 all: $(TARGET)
 
 $(TARGET): $(SOURCE) $(HEADER) $(INTERNAL_HEADER)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fPIC -shared $(LDFLAGS) -o $@ $(SOURCE) $(LDLIBS)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -fopenmp -fPIC -shared $(LDFLAGS) -o $@ $(SOURCE) $(LDLIBS)
 
 python: qcp.py $(PYTHON_MODULE)
 
