@@ -20,6 +20,7 @@ static int solve_maximize_impl(size_t n, size_t m,
                                double linear_cost_rate,
                                double impact_coefficient,
                                double impact_power,
+                               double maximum_turnover,
                                double *solution,
                                double *objective,
                                double *gross_objective,
@@ -43,7 +44,9 @@ static int solve_maximize_impl(size_t n, size_t m,
          (n > std::numeric_limits<size_t>::max() / 3 ||
           !std::isfinite(linear_cost_rate) || linear_cost_rate < 0.0 ||
           !std::isfinite(impact_coefficient) || impact_coefficient < 0.0 ||
-          !std::isfinite(impact_power) || impact_power <= 1.0))) {
+          !std::isfinite(impact_power) || impact_power <= 1.0 ||
+          !std::isfinite(maximum_turnover) || maximum_turnover < 0.0 ||
+          maximum_turnover > 2.0))) {
         return QCP_STATUS_INVALID_ARGUMENT;
     }
 
@@ -116,10 +119,12 @@ static int solve_maximize_impl(size_t n, size_t m,
         }
         if (include_costs) {
             constexpr size_t cost_rows_per_asset = impact_segments + 4;
-            if (n > (std::numeric_limits<size_t>::max() - linear_rows) /
+            if (linear_rows == std::numeric_limits<size_t>::max())
+                return QCP_STATUS_INVALID_ARGUMENT;
+            if (n > (std::numeric_limits<size_t>::max() - linear_rows - 1) /
                         cost_rows_per_asset)
                 return QCP_STATUS_INVALID_ARGUMENT;
-            linear_rows += cost_rows_per_asset * n;
+            linear_rows += cost_rows_per_asset * n + 1;
         }
 
         if (linear_rows > 0) {
@@ -142,6 +147,12 @@ static int solve_maximize_impl(size_t n, size_t m,
                 }
             }
             if (include_costs) {
+                std::vector<double> turnover_limit_row(model_n, 0.0);
+                for (size_t i = 0; i < n; ++i)
+                    turnover_limit_row[n + i] = 1.0;
+                prob.A.push_back(std::move(turnover_limit_row));
+                prob.b.push_back(maximum_turnover);
+
                 for (size_t i = 0; i < n; ++i) {
                     std::vector<double> buy_constraint(model_n, 0.0);
                     buy_constraint[i] = 1.0;
@@ -249,7 +260,7 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
                                   double *objective) {
     return solve_maximize_impl(n, m, alpha, A, lower, upper, Q_packed,
                                volume, tracking_error, center, nullptr,
-                               0.0, 0.0, 2.0, solution, objective,
+                               0.0, 0.0, 2.0, 0.0, solution, objective,
                                nullptr, nullptr);
 }
 
@@ -266,6 +277,7 @@ extern "C" int qcp_solve_maximize_with_costs(size_t n, size_t m,
                                              double linear_cost_rate,
                                              double impact_coefficient,
                                              double impact_power,
+                                             double maximum_turnover,
                                              double *solution,
                                              double *net_objective,
                                              double *gross_objective,
@@ -273,6 +285,7 @@ extern "C" int qcp_solve_maximize_with_costs(size_t n, size_t m,
     return solve_maximize_impl(n, m, alpha, A, lower, upper, Q_packed,
                                volume, tracking_error, center, current_weights,
                                linear_cost_rate, impact_coefficient, impact_power,
+                               maximum_turnover,
                                solution, net_objective, gross_objective,
                                transaction_cost);
 }

@@ -1397,7 +1397,9 @@
     "market_impact_coefficient": 0.01,
     "market_impact_power": 1.5,
     "transaction_cost_reference": "equal-weight current portfolio",
-    "market_impact_approximation": "conservative 20-segment piecewise-linear secant envelope for turnover in [0,1]"
+    "market_impact_approximation": "conservative 20-segment piecewise-linear secant envelope for turnover in [0,1]",
+    "maximum_one_way_turnover": 0.2,
+    "turnover_definition": "sum(abs(target weight - current weight)); one-way traded portfolio notional"
   },
   "current_weights": [
     0.03571428571428571,
@@ -1431,5 +1433,6 @@
   ],
   "linear_cost_rate": 0.001,
   "market_impact_coefficient": 0.01,
-  "market_impact_power": 1.5
+  "market_impact_power": 1.5,
+  "maximum_one_way_turnover": 0.2
 }

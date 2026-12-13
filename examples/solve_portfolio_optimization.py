@@ -30,6 +30,7 @@ def main():
         problem["linear_cost_rate"],
         problem["market_impact_coefficient"],
         problem["market_impact_power"],
+        problem["maximum_one_way_turnover"],
     )
     net_return, gross_return, total_cost = metrics
     linear_cost = problem["linear_cost_rate"] * sum(
@@ -40,6 +41,10 @@ def main():
         abs(weight - current) ** problem["market_impact_power"]
         for weight, current in zip(solution, problem["current_weights"])
     )
+    one_way_turnover = sum(
+        abs(weight - current)
+        for weight, current in zip(solution, problem["current_weights"])
+    )
 
     print(f"Gross expected annual return: {gross_return:.6%}")
     print(f"Transaction costs: {total_cost:.6%} "
@@ -47,6 +52,8 @@ def main():
     print(f"Net expected annual return: {net_return:.6%}")
     print(f"Absolute risk limit: {math.sqrt(problem['volume']):.2%}")
     print(f"Relative risk limit: {math.sqrt(problem['tracking_error']):.2%}")
+    print(f"One-way turnover: {one_way_turnover:.2%} "
+          f"(limit {problem['maximum_one_way_turnover']:.2%})")
     for asset, weight in zip(problem["assets"], solution):
         print(f"{asset},{weight:.10f}")
 

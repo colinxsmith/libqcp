@@ -74,7 +74,8 @@ std::pair<std::vector<double>, std::vector<double>> solve_maximize_with_costs(
     const std::vector<double>& current_weights,
     double linear_cost_rate,
     double impact_coefficient,
-    double impact_power) {
+    double impact_power,
+    double maximum_turnover) {
     const size_t n = alpha.size();
     const size_t m = lower.size();
     if (n == 0 || center.size() != n || current_weights.size() != n ||
@@ -96,7 +97,7 @@ std::pair<std::vector<double>, std::vector<double>> solve_maximize_with_costs(
         upper.empty() ? nullptr : upper.data(),
         Q_packed.data(), volume, tracking_error, center.data(),
         current_weights.data(), linear_cost_rate, impact_coefficient,
-        impact_power, solution.data(), &net_objective, &gross_objective,
+        impact_power, maximum_turnover, solution.data(), &net_objective, &gross_objective,
         &transaction_cost);
     if (status != QCP_STATUS_OPTIMAL) {
         throw std::runtime_error(

@@ -47,6 +47,7 @@ int qcp_solve_maximize(size_t n, size_t m,
  * impact_power must be greater than 1. Costs and alpha use the same return horizon.
  * The power cost is modeled by a conservative 20-segment piecewise-linear
  * approximation over per-asset turnover in [0, 1].
+ * maximum_turnover limits sum_i |w_i-current_weights_i| in [0, 2].
  * net_objective, gross_objective, and transaction_cost may be NULL.
  */
 int qcp_solve_maximize_with_costs(size_t n, size_t m,
@@ -62,6 +63,7 @@ int qcp_solve_maximize_with_costs(size_t n, size_t m,
                                   double linear_cost_rate,
                                   double impact_coefficient,
                                   double impact_power,
+                                  double maximum_turnover,
                                   double *solution,
                                   double *net_objective,
                                   double *gross_objective,
