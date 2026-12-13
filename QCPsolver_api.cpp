@@ -21,6 +21,8 @@ static int solve_maximize_impl(size_t n, size_t m,
                                double impact_coefficient,
                                double impact_power,
                                double maximum_turnover,
+                               QCPImpactModel impact_model,
+                               int max_iter,
                                double *solution,
                                double *objective,
                                double *gross_objective,
@@ -36,6 +38,7 @@ static int solve_maximize_impl(size_t n, size_t m,
         (m > 0 && (!A || !lower || !upper)) ||
         !std::isfinite(volume) || volume <= 0.0 ||
         !std::isfinite(tracking_error) || tracking_error <= 0.0 ||
+        max_iter <= 0 ||
         m > std::numeric_limits<size_t>::max() / 2 ||
         (m > 0 && n > std::numeric_limits<size_t>::max() / m) ||
         n == std::numeric_limits<size_t>::max() ||
@@ -46,15 +49,19 @@ static int solve_maximize_impl(size_t n, size_t m,
           !std::isfinite(impact_coefficient) || impact_coefficient < 0.0 ||
           !std::isfinite(impact_power) || impact_power <= 1.0 ||
           !std::isfinite(maximum_turnover) || maximum_turnover < 0.0 ||
-          maximum_turnover > 2.0))) {
+          maximum_turnover > 2.0 ||
+          (impact_model != QCP_IMPACT_PIECEWISE_LINEAR &&
+           impact_model != QCP_IMPACT_POWER_CONE)))) {
         return QCP_STATUS_INVALID_ARGUMENT;
     }
 
     try {
         const bool include_costs = current_weights != nullptr;
+        const bool use_power_cone = impact_model == QCP_IMPACT_POWER_CONE;
         const size_t model_n = include_costs ? 3 * n : n;
         QCPProblem prob;
         prob.n = model_n;
+        prob.max_iter = max_iter;
         prob.q.assign(model_n, 0.0);
         for (size_t i = 0; i < n; ++i) {
             if (!std::isfinite(alpha[i]) || !std::isfinite(center[i]))
@@ -118,7 +125,8 @@ static int solve_maximize_impl(size_t n, size_t m,
             if (std::isfinite(upper[row])) ++linear_rows;
         }
         if (include_costs) {
-            constexpr size_t cost_rows_per_asset = impact_segments + 4;
+            const size_t cost_rows_per_asset =
+                use_power_cone ? 4 : impact_segments + 4;
             if (linear_rows == std::numeric_limits<size_t>::max())
                 return QCP_STATUS_INVALID_ARGUMENT;
             if (n > (std::numeric_limits<size_t>::max() - linear_rows - 1) /
@@ -176,7 +184,8 @@ static int solve_maximize_impl(size_t n, size_t m,
                     prob.A.push_back(std::move(bounded_turnover));
                     prob.b.push_back(1.0);
 
-                    for (size_t segment = 0; segment < impact_segments; ++segment) {
+                    for (size_t segment = 0;
+                         !use_power_cone && segment < impact_segments; ++segment) {
                         const double x0 = static_cast<double>(segment) / impact_segments;
                         const double x1 = static_cast<double>(segment + 1) / impact_segments;
                         const double y0 = std::pow(x0, impact_power);
@@ -214,6 +223,27 @@ static int solve_maximize_impl(size_t n, size_t m,
                     return QCP_STATUS_INVALID_ARGUMENT;
                 prob.A.push_back(std::move(row));
                 prob.b.push_back(which == 0 ? 0.0 : -center_component);
+            }
+        }
+
+        if (include_costs && use_power_cone) {
+            const double cone_alpha = 1.0 / impact_power;
+            for (size_t i = 0; i < n; ++i) {
+                const size_t offset = prob.b.size();
+                prob.cones.push_back({ConeType::Power3D, offset, 3, cone_alpha});
+
+                std::vector<double> impact_cost_row(model_n, 0.0);
+                impact_cost_row[2 * n + i] = -1.0;
+                prob.A.push_back(std::move(impact_cost_row));
+                prob.b.push_back(0.0);
+
+                prob.A.emplace_back(model_n, 0.0);
+                prob.b.push_back(1.0);
+
+                std::vector<double> turnover_row(model_n, 0.0);
+                turnover_row[n + i] = -1.0;
+                prob.A.push_back(std::move(turnover_row));
+                prob.b.push_back(0.0);
             }
         }
 
@@ -260,7 +290,9 @@ extern "C" int qcp_solve_maximize(size_t n, size_t m,
                                   double *objective) {
     return solve_maximize_impl(n, m, alpha, A, lower, upper, Q_packed,
                                volume, tracking_error, center, nullptr,
-                               0.0, 0.0, 2.0, 0.0, solution, objective,
+                               0.0, 0.0, 2.0, 0.0,
+                               QCP_IMPACT_PIECEWISE_LINEAR, 400,
+                               solution, objective,
                                nullptr, nullptr);
 }
 
@@ -278,6 +310,8 @@ extern "C" int qcp_solve_maximize_with_costs(size_t n, size_t m,
                                              double impact_coefficient,
                                              double impact_power,
                                              double maximum_turnover,
+                                             QCPImpactModel impact_model,
+                                             int max_iter,
                                              double *solution,
                                              double *net_objective,
                                              double *gross_objective,
@@ -285,7 +319,7 @@ extern "C" int qcp_solve_maximize_with_costs(size_t n, size_t m,
     return solve_maximize_impl(n, m, alpha, A, lower, upper, Q_packed,
                                volume, tracking_error, center, current_weights,
                                linear_cost_rate, impact_coefficient, impact_power,
-                               maximum_turnover,
+                               maximum_turnover, impact_model, max_iter,
                                solution, net_objective, gross_objective,
                                transaction_cost);
 }

@@ -20,6 +20,7 @@
 
 %include "std_vector.i"
 %include "std_pair.i"
+%include "std_string.i"
 %include "QCPsolver.h"
 
 %template(DoubleVector) std::vector<double>;
@@ -75,7 +76,9 @@ std::pair<std::vector<double>, std::vector<double>> solve_maximize_with_costs(
     double linear_cost_rate,
     double impact_coefficient,
     double impact_power,
-    double maximum_turnover) {
+    double maximum_turnover,
+    const std::string& impact_model_name,
+    int max_iter) {
     const size_t n = alpha.size();
     const size_t m = lower.size();
     if (n == 0 || center.size() != n || current_weights.size() != n ||
@@ -86,6 +89,17 @@ std::pair<std::vector<double>, std::vector<double>> solve_maximize_with_costs(
         Q_packed.size() != n * (n + 1) / 2) {
         throw std::invalid_argument("Input dimensions do not match.");
     }
+    QCPImpactModel impact_model;
+    if (impact_model_name == "piecewise_linear") {
+        impact_model = QCP_IMPACT_PIECEWISE_LINEAR;
+    } else if (impact_model_name == "power_cone") {
+        impact_model = QCP_IMPACT_POWER_CONE;
+    } else {
+        throw std::invalid_argument(
+            "impact_model must be 'piecewise_linear' or 'power_cone'.");
+    }
+    if (max_iter <= 0)
+        throw std::invalid_argument("max_iter must be positive.");
 
     std::vector<double> solution(n);
     double net_objective = 0.0;
@@ -97,7 +111,8 @@ std::pair<std::vector<double>, std::vector<double>> solve_maximize_with_costs(
         upper.empty() ? nullptr : upper.data(),
         Q_packed.data(), volume, tracking_error, center.data(),
         current_weights.data(), linear_cost_rate, impact_coefficient,
-        impact_power, maximum_turnover, solution.data(), &net_objective, &gross_objective,
+        impact_power, maximum_turnover, impact_model, max_iter, solution.data(),
+        &net_objective, &gross_objective,
         &transaction_cost);
     if (status != QCP_STATUS_OPTIMAL) {
         throw std::runtime_error(
